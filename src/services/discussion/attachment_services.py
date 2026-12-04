@@ -8,12 +8,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ...middlewares.logging import logger
 from ..file_validation import (
     DISCUSSION_ATTACHMENT,
-    IMAGE_EXTENSIONS,
+    INLINE_IMAGE,
     FileValidationError,
+    create_upload_url,
     get_allowed_extension,
     invalid_file_response,
     random_file_name,
-    remember_original_name,
+    upload_limit,
 )
 from ...configs.s3_config import s3_client, public_object_url
 from ...configs.env_config import env_config
@@ -51,12 +52,12 @@ async def generate_presigned_url_handler(
     logger.info(f"{authorized_user['email']} - Execution started")
     try:
         # Inline markdown content is publicly readable, so it is limited to images.
-        allowed_extensions = (
-            IMAGE_EXTENSIONS
+        policy = (
+            INLINE_IMAGE
             if req_params.type_of_upload == UploadType.CONTENT
-            else DISCUSSION_ATTACHMENT.extensions
+            else DISCUSSION_ATTACHMENT
         )
-        extension = get_allowed_extension(req_params.file_name, allowed_extensions)
+        extension = get_allowed_extension(req_params.file_name, policy.extensions)
         safe_file_name = random_file_name(extension)
 
         if req_params.type_of_upload == UploadType.CONTENT:
@@ -64,18 +65,12 @@ async def generate_presigned_url_handler(
         else:
             object_key = f"private/{authorized_user['user_id']}/{req_params.batch_id}/{safe_file_name}"
 
-        presigned_url = s3_client.generate_presigned_url(
-            "put_object",
-            Params={
-                "Bucket": env_config.DISCUSSION_S3_BUCKET,
-                "Key": object_key,
-                "ContentType": "application/octet-stream",
-            },
-            ExpiresIn=300,
-        )
-
-        await remember_original_name(
-            env_config.DISCUSSION_S3_BUCKET, object_key, req_params.file_name
+        presigned_url = await create_upload_url(
+            bucket=env_config.DISCUSSION_S3_BUCKET,
+            object_key=object_key,
+            extension=extension,
+            file_name=req_params.file_name,
+            max_bytes=upload_limit(extension, policy),
         )
 
         public_url = public_object_url(env_config.DISCUSSION_S3_BUCKET, object_key)

@@ -26,6 +26,12 @@ class EnvConfig(BaseSettings):
     # /<prefix>/openapi.json instead of /openapi.json. Leave empty when the
     # service is served from the root.
     ROOT_PATH: str = ""
+    # Public URL of this service, used to build upload URLs handed to browsers.
+    # Include the proxy subpath. Falls back to BASE_URL.
+    UPLOAD_BASE_URL: str | None = None
+    # Size limit for uploads that have no tighter limit of their own. The
+    # reverse proxy must accept request bodies at least this large.
+    UPLOAD_MAX_MB: int = 100
     DISCUSSION_DATABASE_URL: str
     DISCUSSION_DB_SCHEMA: str
     CHALLENGE_DATABASE_URL: str
@@ -91,6 +97,7 @@ class EnvConfig(BaseSettings):
         return f"/{value}" if value else ""
 
     @field_validator(
+        "UPLOAD_BASE_URL",
         "S3_ENDPOINT_URL",
         "S3_PUBLIC_BASE_URL",
         "S3_ADDRESSING_STYLE",

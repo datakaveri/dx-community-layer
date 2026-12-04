@@ -17,6 +17,7 @@ from .docs import (
     generate_code_samples,
 )
 from .routes.utility import router as utility_router
+from .routes.upload import router as upload_router
 from .routes.discussion.root import router as discussion_router
 from .routes.challenge.root import router as challenge_router
 from .schemas.custom_responses import CustomHttpException, CustomJSONResponse
@@ -74,6 +75,7 @@ SERVICES = {
     "CHALLENGE": challenge_router,
 }
 app.include_router(router=utility_router)
+app.include_router(router=upload_router)
 
 for service, router in SERVICES.items():
     if service in env_config.ACTIVATED_SERVICES:
@@ -148,6 +150,12 @@ def custom_openapi():
             "name": "Utility",
             "tags": [
                 "Utility APIs",
+            ],
+        },
+        {
+            "name": "Upload",
+            "tags": [
+                "Upload APIs",
             ],
         },
         {

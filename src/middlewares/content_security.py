@@ -155,6 +155,16 @@ def clean_payload(value, field: str = "", path: str = "body"):
     return value
 
 
+# File uploads send raw file bytes, which have their own validation. A JSON file
+# must not be rewritten here.
+_FILE_UPLOAD_PATH = re.compile(r"/file-upload/[A-Za-z0-9_-]{43}")
+
+
+def _is_file_upload(scope) -> bool:
+    path = scope["path"].removeprefix(scope.get("root_path", ""))
+    return scope["method"] == "PUT" and bool(_FILE_UPLOAD_PATH.fullmatch(path))
+
+
 class ContentSanitizerMiddleware:
     """Applies clean_payload to the JSON body of every write request."""
 
@@ -162,7 +172,11 @@ class ContentSanitizerMiddleware:
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or scope["method"] not in ("POST", "PUT", "PATCH"):
+        if (
+            scope["type"] != "http"
+            or scope["method"] not in ("POST", "PUT", "PATCH")
+            or _is_file_upload(scope)
+        ):
             return await self.app(scope, receive, send)
 
         chunks = []
