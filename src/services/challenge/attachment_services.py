@@ -9,12 +9,13 @@ from .visibility import can_view_status, challenge_not_found
 from ..file_validation import (
     CHALLENGE_ATTACHMENT,
     CHALLENGE_IMAGE,
-    IMAGE_EXTENSIONS,
+    INLINE_IMAGE,
     FileValidationError,
+    create_upload_url,
     get_allowed_extension,
     invalid_file_response,
     random_file_name,
-    remember_original_name,
+    upload_limit,
 )
 from ...configs.s3_config import s3_client, public_object_url
 from ...configs.env_config import env_config
@@ -47,13 +48,15 @@ async def generate_presigned_url_handler(
 
     try:
         # Markdown attachments are publicly readable, so they are limited to images.
-        allowed_extensions = (
-            IMAGE_EXTENSIONS
+        policies = (
+            (INLINE_IMAGE,)
             if req_params.md_attachment
             # The purpose is not known yet; each attach step applies its own policy.
-            else CHALLENGE_ATTACHMENT.extensions | CHALLENGE_IMAGE.extensions
+            else (CHALLENGE_ATTACHMENT, CHALLENGE_IMAGE)
         )
-        extension = get_allowed_extension(req_params.file_name, allowed_extensions)
+        extension = get_allowed_extension(
+            req_params.file_name, frozenset().union(*(p.extensions for p in policies))
+        )
         safe_file_name = random_file_name(extension)
 
         if req_params.md_attachment:
@@ -61,18 +64,12 @@ async def generate_presigned_url_handler(
         else:
             object_key = f"temp/{authorized_user['user_id']}/{req_params.batch_id}/{safe_file_name}"
 
-        presigned_url = s3_client.generate_presigned_url(
-            "put_object",
-            Params={
-                "Bucket": env_config.CHALLENGE_S3_BUCKET,
-                "Key": object_key,
-                "ContentType": "application/octet-stream",
-            },
-            ExpiresIn=300,
-        )
-
-        await remember_original_name(
-            env_config.CHALLENGE_S3_BUCKET, object_key, req_params.file_name
+        presigned_url = await create_upload_url(
+            bucket=env_config.CHALLENGE_S3_BUCKET,
+            object_key=object_key,
+            extension=extension,
+            file_name=req_params.file_name,
+            max_bytes=upload_limit(extension, *policies),
         )
 
         return CustomJSONResponse(
