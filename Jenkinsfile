@@ -24,7 +24,7 @@ pipeline {
             triggeredBy cause: 'UserIdCause'
           }
           expression {
-            return env.BRANCH_NAME == 'dev' || env.BRANCH_NAME.startsWith('PR-');
+            return env.BRANCH_NAME == 'dev' || env.BRANCH_NAME.startsWith('PR-') || env.BRANCH_NAME.startsWith('stable/');
           }
         }
       }
@@ -64,6 +64,24 @@ pipeline {
           }
         }
 
+        stage('Push Images') {
+          steps {
+            script {
+              def tagSuffix = ''
+              if (env.CONFIG_CHANGED == 'true') {
+                tagSuffix += '-C'
+              }
+              if (env.MIGRATION_CHANGED == 'true') {
+                tagSuffix += '-M'
+              }
+              env.IMAGE_TAG = "${env.BRANCH_NAME.replace('/', '-')}-${env.GIT_HASH}${tagSuffix}"
+              docker.withRegistry( registryUri, registryCredential ) {
+                devImage.push(env.IMAGE_TAG)
+              }
+            }
+          }
+        }
+
         stage('Continuous Deployment') {
           when {
             expression {
@@ -71,23 +89,6 @@ pipeline {
             }
           }
           stages {
-            stage('Push Images') {
-              steps {
-                script {
-                  def tagSuffix = ''
-                  if (env.CONFIG_CHANGED == 'true') {
-                    tagSuffix += '-C'
-                  }
-                  if (env.MIGRATION_CHANGED == 'true') {
-                    tagSuffix += '-M'
-                  }
-                  env.IMAGE_TAG = "1.0.0-${env.GIT_HASH}${tagSuffix}"
-                  docker.withRegistry( registryUri, registryCredential ) {
-                    devImage.push(env.IMAGE_TAG)
-                  }
-                }
-              }
-            }
             stage('EKS Helm deployment') {
               steps {
                 script {
@@ -123,7 +124,7 @@ pipeline {
   post{
     failure{
       script{
-        if (env.BRANCH_NAME == 'dev')
+        if (env.BRANCH_NAME == 'dev' || env.BRANCH_NAME.startsWith('stable/'))
         emailext recipientProviders: [buildUser(), developers()], to: '$COMMUNITY_LAYER_RECIPIENTS, $DEFAULT_RECIPIENTS', subject: '$PROJECT_NAME - Build # $BUILD_NUMBER - $BUILD_STATUS!', body: '''$PROJECT_NAME - Build # $BUILD_NUMBER - $BUILD_STATUS:
 Check console output at $BUILD_URL to view the results.'''
       }
