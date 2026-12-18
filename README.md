@@ -95,6 +95,8 @@ The app is configured via `pydantic-settings` from `.env` or environment. All of
 | `INSTANCE`           | Yes      | Environment name (e.g. `development`, `staging`, `production`).             |
 | `BASE_URL`           | No       | Base URL of the API, used for the code samples in the docs (default: `http://127.0.0.1:5000`). Include the proxy subpath when there is one, e.g. `https://host/community`. |
 | `ROOT_PATH`          | No       | Proxy subpath the service is mounted under, e.g. `/community` (default: empty, i.e. served from the root). See [Running behind a reverse proxy subpath](#running-behind-a-reverse-proxy-subpath). |
+| `UPLOAD_BASE_URL`    | No       | Public URL of this service, used to build upload URLs (default: `BASE_URL`). Browsers must be able to reach it. Include the proxy subpath. See [File uploads](#file-uploads). |
+| `UPLOAD_MAX_MB`      | No       | Size limit for uploads without a tighter limit of their own (default: `100`).  |
 | `ALLOWED_ORIGINS`    | Yes      | JSON array of allowed CORS origins (e.g. `["http://localhost:3000"]`).      |
 | `ACTIVATED_SERVICES` | Yes      | JSON array of enabled services: `["DISCUSSION"]`, `["CHALLENGE"]`, or `["DISCUSSION", "CHALLENGE"]`. |
 
@@ -461,6 +463,25 @@ Leave `ROOT_PATH` empty when the service is served from the root, including loca
 
 Full write-up of the failure this prevents, and why `root_path` rather than a relative URL:
 [`docs/openapi-docs-behind-subpath.md`](docs/openapi-docs-behind-subpath.md).
+
+## File uploads
+
+Clients do not write to object storage directly. The attachment APIs return a
+single-use upload URL, valid for five minutes, that points back at this service
+(`PUT /file-upload/{token}`). Send the file as the raw request body with
+`Content-Type: application/octet-stream` or the file's own MIME type. The file is
+checked in full before it is stored; images are re-encoded, which removes
+metadata.
+
+A deployment needs:
+
+- `UPLOAD_BASE_URL`, or a `BASE_URL`, that browsers can reach, including the
+  proxy subpath. The default `http://127.0.0.1:5000` only works locally.
+- A reverse proxy or firewall that accepts request bodies up to `UPLOAD_MAX_MB`
+  on that path (nginx allows 1 MB unless `client_max_body_size` is raised) and
+  does not block binary content.
+- Object storage credentials that browsers never receive. Bucket policies should
+  not allow anyone else to write.
 
 ---
 

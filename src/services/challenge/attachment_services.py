@@ -5,6 +5,18 @@ from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...middlewares.logging import logger
+from .visibility import can_view_status, challenge_not_found
+from ..file_validation import (
+    CHALLENGE_ATTACHMENT,
+    CHALLENGE_IMAGE,
+    INLINE_IMAGE,
+    FileValidationError,
+    create_upload_url,
+    get_allowed_extension,
+    invalid_file_response,
+    random_file_name,
+    upload_limit,
+)
 from ...configs.s3_config import s3_client, public_object_url
 from ...configs.env_config import env_config
 from ...schemas.default_schemas import AuthorizationData, UserRole
@@ -35,19 +47,29 @@ async def generate_presigned_url_handler(
     logger.info(f"{authorized_user['email']} - Execution started")
 
     try:
-        if req_params.md_attachment:
-            object_key = f"public/{authorized_user['user_id']}/{req_params.batch_id}/{req_params.file_name}"
-        else:
-            object_key = f"temp/{authorized_user['user_id']}/{req_params.batch_id}/{req_params.file_name}"
+        # Markdown attachments are publicly readable, so they are limited to images.
+        policies = (
+            (INLINE_IMAGE,)
+            if req_params.md_attachment
+            # The purpose is not known yet; each attach step applies its own policy.
+            else (CHALLENGE_ATTACHMENT, CHALLENGE_IMAGE)
+        )
+        extension = get_allowed_extension(
+            req_params.file_name, frozenset().union(*(p.extensions for p in policies))
+        )
+        safe_file_name = random_file_name(extension)
 
-        presigned_url = s3_client.generate_presigned_url(
-            "put_object",
-            Params={
-                "Bucket": env_config.CHALLENGE_S3_BUCKET,
-                "Key": object_key,
-                "ContentType": "application/octet-stream",
-            },
-            ExpiresIn=300,
+        if req_params.md_attachment:
+            object_key = f"public/{authorized_user['user_id']}/{req_params.batch_id}/{safe_file_name}"
+        else:
+            object_key = f"temp/{authorized_user['user_id']}/{req_params.batch_id}/{safe_file_name}"
+
+        presigned_url = await create_upload_url(
+            bucket=env_config.CHALLENGE_S3_BUCKET,
+            object_key=object_key,
+            extension=extension,
+            file_name=req_params.file_name,
+            max_bytes=upload_limit(extension, *policies),
         )
 
         return CustomJSONResponse(
@@ -67,6 +89,10 @@ async def generate_presigned_url_handler(
                 ),
             },
         )
+    except FileValidationError as exc:
+        logger.warning(f"{authorized_user['email']} - Upload rejected: {exc}")
+        return invalid_file_response(exc)
+
     except Exception as e:
         logger.error(f"{authorized_user['email']} - Error: {str(e)}")
 
@@ -191,6 +217,9 @@ async def download_rules_and_guidelines_handler(
                 },
             )
 
+        if not can_view_status(competition.status, authorized_user):
+            return challenge_not_found()
+
         if not competition.rules_and_guidelines:
             logger.error(
                 f"{authorized_user['email']} - Rules and Guidelines not found for competition id: {competition_id}"
@@ -277,6 +306,9 @@ async def download_additional_assets_handler(
                     "details": "Competition does not exist for the provided id. Please check the id and try again.",
                 },
             )
+
+        if not can_view_status(competition.status, authorized_user):
+            return challenge_not_found()
 
         if not competition.datasets.additional_assets:
             logger.error(

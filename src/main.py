@@ -5,6 +5,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.exceptions import RequestValidationError
 
 from .middlewares.logging import logger
+from .middlewares.content_security import (
+    ContentSanitizerMiddleware,
+    SecurityHeadersMiddleware,
+)
 from .configs.env_config import env_config
 from .docs import (
     docs_summary,
@@ -13,12 +17,18 @@ from .docs import (
     generate_code_samples,
 )
 from .routes.utility import router as utility_router
+from .routes.upload import router as upload_router
 from .routes.discussion.root import router as discussion_router
 from .routes.challenge.root import router as challenge_router
 from .schemas.custom_responses import CustomHttpException, CustomJSONResponse
 
 
 app = FastAPI(root_path=env_config.ROOT_PATH)
+
+
+# Middleware added later wraps middleware added earlier: security headers cover
+# every response, and CORS covers the sanitizer's rejections.
+app.add_middleware(ContentSanitizerMiddleware)
 
 
 # Set up CORS (Cross-Origin Resource Sharing)
@@ -57,6 +67,7 @@ app.add_middleware(
         "Sec-Ch-Ua-Platform",
     ],
 )
+app.add_middleware(SecurityHeadersMiddleware)
 
 # Routes
 SERVICES = {
@@ -64,6 +75,7 @@ SERVICES = {
     "CHALLENGE": challenge_router,
 }
 app.include_router(router=utility_router)
+app.include_router(router=upload_router)
 
 for service, router in SERVICES.items():
     if service in env_config.ACTIVATED_SERVICES:
@@ -138,6 +150,12 @@ def custom_openapi():
             "name": "Utility",
             "tags": [
                 "Utility APIs",
+            ],
+        },
+        {
+            "name": "Upload",
+            "tags": [
+                "Upload APIs",
             ],
         },
         {

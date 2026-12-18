@@ -1,5 +1,4 @@
 import uuid
-import re
 from fastapi import status
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
@@ -7,9 +6,24 @@ from botocore.exceptions import ClientError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...middlewares.logging import logger
+from ..file_validation import (
+    DISCUSSION_ATTACHMENT,
+    INLINE_IMAGE,
+    FileValidationError,
+    create_upload_url,
+    get_allowed_extension,
+    invalid_file_response,
+    random_file_name,
+    upload_limit,
+)
 from ...configs.s3_config import s3_client, public_object_url
 from ...configs.env_config import env_config
-from ...database.discussion.models import CommentAttachment, DiscussionAttachment
+from ...database.discussion.models import (
+    Comment,
+    CommentAttachment,
+    DiscussionAttachment,
+)
+from .visibility import can_view_comment, can_view_discussion
 from ...schemas.discussion.attachment_requests import (
     DeleteAttachmentParams,
     GenerateDownloadUrlParams,
@@ -36,21 +50,27 @@ async def generate_presigned_url_handler(
         CustomJSONResponse: A JSON response with the created discussion details and relevant metadata.
     """
     logger.info(f"{authorized_user['email']} - Execution started")
-    safe_file_name = re.sub(r"[^\w.\-]", "_", req_params.file_name)
     try:
+        # Inline markdown content is publicly readable, so it is limited to images.
+        policy = (
+            INLINE_IMAGE
+            if req_params.type_of_upload == UploadType.CONTENT
+            else DISCUSSION_ATTACHMENT
+        )
+        extension = get_allowed_extension(req_params.file_name, policy.extensions)
+        safe_file_name = random_file_name(extension)
+
         if req_params.type_of_upload == UploadType.CONTENT:
             object_key = f"public/{authorized_user['user_id']}/{req_params.batch_id}/{safe_file_name}"
         else:
             object_key = f"private/{authorized_user['user_id']}/{req_params.batch_id}/{safe_file_name}"
 
-        presigned_url = s3_client.generate_presigned_url(
-            "put_object",
-            Params={
-                "Bucket": env_config.DISCUSSION_S3_BUCKET,
-                "Key": object_key,
-                "ContentType": "application/octet-stream",
-            },
-            ExpiresIn=300,
+        presigned_url = await create_upload_url(
+            bucket=env_config.DISCUSSION_S3_BUCKET,
+            object_key=object_key,
+            extension=extension,
+            file_name=req_params.file_name,
+            max_bytes=upload_limit(extension, policy),
         )
 
         public_url = public_object_url(env_config.DISCUSSION_S3_BUCKET, object_key)
@@ -78,6 +98,10 @@ async def generate_presigned_url_handler(
             },
         )
 
+    except FileValidationError as exc:
+        logger.warning(f"{authorized_user['email']} - Upload rejected: {exc}")
+        return invalid_file_response(exc)
+
     except Exception as e:
         logger.error(f"{authorized_user['email']} - Error: {str(e)}")
         return CustomBackendError(
@@ -87,6 +111,17 @@ async def generate_presigned_url_handler(
 
     finally:
         logger.info(f"{authorized_user['email']} - Execution completed")
+
+
+def _is_own_upload_key(object_key: str, user_id: uuid.UUID) -> bool:
+    """True for keys of the form {public|private}/{user_id}/{batch_id}/{name}."""
+    parts = object_key.split("/")
+    return (
+        len(parts) == 4
+        and parts[0] in ("public", "private")
+        and parts[1] == str(user_id)
+        and all(part not in ("", ".", "..") for part in parts)
+    )
 
 
 async def delete_attachment_handler(
@@ -110,10 +145,13 @@ async def delete_attachment_handler(
     try:
         comment_attachment = None
         discussion_attachment = None
-        attachment_user_id = uuid.UUID(req_params.object_key.split("/")[1])
 
-        if req_params.pre_creation:
-            if attachment_user_id != authorized_user["user_id"]:
+        # Uploads with no database record (not yet attached, or inline content)
+        # can only be authorized by the owner's user id in the object key.
+        if req_params.pre_creation or req_params.type == UploadType.CONTENT:
+            if not _is_own_upload_key(
+                req_params.object_key, authorized_user["user_id"]
+            ):
                 logger.error(f"{authorized_user['email']} - Forbidden access")
                 return CustomJSONResponse(
                     success=False,
@@ -238,6 +276,18 @@ async def delete_attachment_handler(
         logger.info(f"{authorized_user['email']} - Execution completed")
 
 
+def _download_forbidden() -> CustomJSONResponse:
+    return CustomJSONResponse(
+        success=False,
+        status_code=status.HTTP_403_FORBIDDEN,
+        message="Forbidden access",
+        error={
+            "code": "FORBIDDEN",
+            "message": "You do not have permission to download this attachment.",
+        },
+    )
+
+
 async def generate_download_url_handler(
     req_params: GenerateDownloadUrlParams,
     authorized_user: AuthorizationData,
@@ -281,6 +331,11 @@ async def generate_download_url_handler(
                     },
                 )
 
+            if not can_view_discussion(
+                discussion_attachment.discussion, authorized_user
+            ):
+                return _download_forbidden()
+
             s3_key = discussion_attachment.s3_key
             file_name = discussion_attachment.attachment_metadata["file_name"]
 
@@ -288,7 +343,11 @@ async def generate_download_url_handler(
             stmt = (
                 select(CommentAttachment)
                 .filter(CommentAttachment.id == req_params.id)
-                .options(selectinload(CommentAttachment.comment))
+                .options(
+                    selectinload(CommentAttachment.comment).selectinload(
+                        Comment.discussion
+                    )
+                )
             )
             result = await db_session.execute(stmt)
             comment_attachment = result.scalar_one_or_none()
@@ -304,6 +363,9 @@ async def generate_download_url_handler(
                         "message": "The attachment you are trying to download does not exist. Please try again later or contact support if the issue persists.",
                     },
                 )
+
+            if not can_view_comment(comment_attachment.comment, authorized_user):
+                return _download_forbidden()
 
             s3_key = comment_attachment.s3_key
             file_name = comment_attachment.attachment_metadata["file_name"]

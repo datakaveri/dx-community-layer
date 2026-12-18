@@ -10,6 +10,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ...configs.env_config import env_config
 from ...configs.s3_config import s3_client
 from ...services.discussion.discussion_services import get_s3_file_metadata
+from ..file_validation import (
+    DISCUSSION_ATTACHMENT,
+    FileValidationError,
+    invalid_file_response,
+    promote_upload,
+)
 from ...middlewares.logging import logger
 from .search_services import format_tsquery
 from ...schemas.default_schemas import AuthorizationData
@@ -601,11 +607,17 @@ async def admin_review_comment_handler(
                 permanent_s3_key = f"private/{comment_obj.discussion_id}/comments/{comment_obj.id}/{metadata['file_name']}"
 
                 try:
-                    s3_client.copy_object(
-                        Bucket=env_config.DISCUSSION_S3_BUCKET,
-                        CopySource=f"{env_config.DISCUSSION_S3_BUCKET}/{source_s3_key}",
-                        Key=permanent_s3_key,
+                    await promote_upload(
+                        bucket=env_config.DISCUSSION_S3_BUCKET,
+                        source_key=source_s3_key,
+                        destination_key=permanent_s3_key,
+                        user_id=authorized_user["user_id"],
+                        policy=DISCUSSION_ATTACHMENT,
+                        metadata=metadata,
                     )
+                except FileValidationError as exc:
+                    await db_session.rollback()
+                    return invalid_file_response(exc)
                 except Exception as s3_exc:
                     logger.exception(
                         f"{authorized_user['email']} - S3 copy failed: {str(s3_exc)}"
