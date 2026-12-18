@@ -91,7 +91,7 @@ pipeline {
             stage('EKS Helm deployment') {
               steps {
                 script {
-                  sh "ssh ubuntu@dev-eks 'cd v2-deployments/iudx/iudx-installer/K8s-deployment/Charts/community-layer && helm upgrade community-server . -n community-server --atomic --timeout 5m --reuse-values --set image.tag=${env.IMAGE_TAG}'"
+                  sh "ssh ubuntu@dev-eks 'cd v2-deployments/iudx/iudx-installer/K8s-deployment/Charts/community-layer && helm upgrade community-server . -n community-server --atomic --timeout 5m --reuse-values -f resource-values.yaml --set image.tag=${env.IMAGE_TAG}'"
                   sh 'sleep 15'
                   sh '''#!/bin/bash
                   response_code=$(curl -s -o /dev/null -w \'%{http_code}\\n\' --connect-timeout 5 --retry 5 --retry-connrefused -XGET https://v2.dev.community-layer.iudx.io/docs)
